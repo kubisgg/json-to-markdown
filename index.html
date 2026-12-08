@@ -1,0 +1,450 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>json-to-markdown</title>
+<style>
+  :root {
+    color-scheme: dark;
+    /* Dracula palette: https://draculatheme.com/contribute */
+    --bg: #191a21;
+    --panel: #282a36;
+    --bar: #21222c;
+    --border: #343746;
+    --selection: #44475a;
+    --text: #f8f8f2;
+    --muted: #6272a4;
+    --accent: #bd93f9;
+    --key: #8be9fd;
+    --string: #f1fa8c;
+    --number: #bd93f9;
+    --bool: #ff79c6;
+    --null: #ffb86c;
+    --missing: #ff5555;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.5 system-ui, sans-serif;
+    display: grid;
+    grid-template-rows: 1fr 1fr;
+    gap: 10px;
+    padding: 10px;
+  }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; min-height: 0; }
+  .pane {
+    display: flex; flex-direction: column; min-height: 0;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 6px; overflow: hidden;
+  }
+  .bar {
+    display: flex; align-items: center; gap: 6px;
+    padding: 6px 10px; background: var(--bar); border-bottom: 1px solid var(--border);
+    font-size: 12px; color: var(--muted);
+  }
+  .bar .title { font-weight: 600; color: var(--text); margin-right: auto; }
+  .bar button {
+    background: var(--selection); color: var(--text); border: 0;
+    border-radius: 4px; padding: 4px 10px; font: inherit; cursor: pointer;
+  }
+  .bar button:hover { background: var(--muted); }
+  .bar button:active { background: var(--accent); color: var(--bg); }
+  .bar button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  textarea {
+    flex: 1; min-height: 0; width: 100%; resize: none; border: 0; outline: 0;
+    padding: 10px; background: transparent; color: var(--text);
+    font: 13px/1.5 ui-monospace, Consolas, monospace; tab-size: 2;
+  }
+  .scroll { flex: 1; min-height: 0; overflow: auto; padding: 10px; }
+  .status { padding: 4px 10px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--border); min-height: 25px; }
+  .status.error { color: var(--missing); }
+
+  #tree { font: 13px/1.6 ui-monospace, Consolas, monospace; white-space: pre-wrap; word-break: break-all; }
+  #tree .children { padding-left: 18px; }
+  #tree .toggle { display: inline-block; width: 14px; color: var(--muted); cursor: pointer; user-select: none; }
+  #tree .collapsed > .children { display: none; }
+  #tree .collapsed > .summary::after { content: " … "; color: var(--muted); }
+  /* Transparent textarea over a highlighted <pre>; both need identical box metrics and wrapping to line up. */
+  .editor { position: relative; flex: 1; min-height: 0; display: flex; }
+  .editor > textarea, .editor > pre {
+    margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; scrollbar-gutter: stable;
+  }
+  .editor > pre {
+    position: absolute; inset: 0; overflow: hidden; pointer-events: none;
+    padding: 10px; font: 13px/1.5 ui-monospace, Consolas, monospace; tab-size: 2; color: var(--text);
+  }
+  .editor > textarea { position: relative; color: transparent; caret-color: var(--text); }
+  .editor > textarea::selection { color: transparent; background: var(--selection); }
+  .editor > textarea::placeholder { color: var(--muted); }
+  #json-hl .key { color: var(--key); }
+  #json-hl .string { color: var(--string); }
+  #json-hl .number { color: var(--number); }
+  #json-hl .boolean { color: var(--bool); }
+  #json-hl .null { color: var(--null); }
+  #json-hl .punct { color: var(--muted); }
+  #tree .key { color: var(--key); cursor: pointer; border-radius: 3px; }
+  #tree .key:hover { background: var(--selection); outline: 1px solid var(--accent); }
+  #tree .string { color: var(--string); }
+  #tree .number { color: var(--number); }
+  #tree .boolean { color: var(--bool); }
+  #tree .null { color: var(--null); }
+  #tree .punct, #tree .count { color: var(--muted); }
+
+  #preview { line-height: 1.6; }
+  #preview > :first-child { margin-top: 0; }
+  #preview code { background: var(--bar); padding: 1px 4px; border-radius: 3px; font-family: ui-monospace, Consolas, monospace; }
+  #preview pre { background: var(--bar); padding: 10px; border-radius: 4px; overflow: auto; }
+  #preview pre code { background: none; padding: 0; }
+  #preview blockquote { margin: 0; padding-left: 12px; border-left: 3px solid var(--border); color: var(--muted); }
+  #preview a { color: var(--accent); }
+  #preview hr { border: 0; border-top: 1px solid var(--border); }
+  #preview .missing { color: var(--missing); background: rgba(255, 85, 85, .15); border-radius: 3px; padding: 0 3px; }
+</style>
+</head>
+<body>
+  <div class="row">
+    <section class="pane">
+      <div class="bar">
+        <span class="title">JSON</span>
+        <button id="format">Format</button>
+        <button id="minify">Minify</button>
+        <button id="clear-json">Clear</button>
+      </div>
+      <div class="editor">
+        <pre id="json-hl" aria-hidden="true"></pre>
+        <textarea id="json" spellcheck="false" placeholder="Paste JSON..."></textarea>
+      </div>
+      <div class="status" id="json-status"></div>
+    </section>
+    <section class="pane">
+      <div class="bar">
+        <span class="title">Tree</span>
+        <span>click a key to insert it into Markdown</span>
+        <button id="expand">Expand all</button>
+        <button id="collapse">Collapse all</button>
+      </div>
+      <div class="scroll"><div id="tree"></div></div>
+    </section>
+  </div>
+  <div class="row">
+    <section class="pane">
+      <div class="bar">
+        <span class="title">Markdown</span>
+        <button id="copy-md">Copy markdown</button>
+      </div>
+      <textarea id="md" spellcheck="false" placeholder="Write here. Clicked JSON keys are inserted as {{path}}"></textarea>
+    </section>
+    <section class="pane">
+      <div class="bar">
+        <span class="title">Result</span>
+        <button id="copy-result">Copy result</button>
+      </div>
+      <div class="scroll"><div id="preview"></div></div>
+    </section>
+  </div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const jsonInput = $("json"), mdInput = $("md"), tree = $("tree"), preview = $("preview"), status = $("json-status");
+let data;
+
+const escapeHtml = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+// ---------- JSON paths ----------
+
+function childPath(parent, key) {
+  if (typeof key === "number") return `${parent}[${key}]`;
+  if (/^[A-Za-z_$][\w$]*$/.test(key)) return parent ? `${parent}.${key}` : key;
+  return `${parent}[${JSON.stringify(key)}]`;
+}
+
+// Accepts the same syntax childPath produces: a.b[0]["odd key"]
+function resolvePath(root, path) {
+  const re = /\s*(?:\.?([A-Za-z_$][\w$]*)|\[(\d+)\]|\[("(?:[^"\\]|\\.)*")\])/y;
+  let cur = root, pos = 0;
+  while (pos < path.trim().length) {
+    re.lastIndex = pos;
+    const m = re.exec(path);
+    if (!m) return { found: false };
+    pos = re.lastIndex;
+    const key = m[1] ?? (m[2] !== undefined ? Number(m[2]) : JSON.parse(m[3]));
+    if (cur === null || typeof cur !== "object" || !Object.prototype.hasOwnProperty.call(cur, key)) return { found: false };
+    cur = cur[key];
+  }
+  return { found: true, value: cur };
+}
+
+// ---------- JSON input highlighting ----------
+
+const jsonHighlight = $("json-hl");
+
+// Tokenizes raw text instead of parsed data, so half-pasted or invalid JSON still gets colored.
+const JSON_TOKEN = /("(?:[^"\\\n]|\\.)*")(\s*:)?|\b(true|false)\b|\b(null)\b|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|([{}\[\],:])/g;
+
+function highlightJson() {
+  const text = jsonInput.value;
+  let html = "", last = 0;
+  for (const m of text.matchAll(JSON_TOKEN)) {
+    html += escapeHtml(text.slice(last, m.index));
+    const [, str, colon, bool, nul, num] = m;
+    const cls = str ? (colon ? "key" : "string") : bool ? "boolean" : nul ? "null" : num ? "number" : "punct";
+    html += `<span class="${cls}">${escapeHtml(str ?? m[0])}</span>`;
+    if (colon) html += `<span class="punct">${colon}</span>`;
+    last = m.index + m[0].length;
+  }
+  // A trailing newline in a <pre> collapses, while the textarea still shows the empty line.
+  jsonHighlight.innerHTML = html + escapeHtml(text.slice(last)) + "\n";
+  syncJsonScroll();
+}
+
+function syncJsonScroll() {
+  jsonHighlight.scrollTop = jsonInput.scrollTop;
+  jsonHighlight.scrollLeft = jsonInput.scrollLeft;
+}
+
+// ---------- JSON tree ----------
+
+function renderValue(value) {
+  const span = document.createElement("span");
+  if (value === null) { span.className = "null"; span.textContent = "null"; }
+  else if (typeof value === "string") { span.className = "string"; span.textContent = JSON.stringify(value); }
+  else { span.className = typeof value; span.textContent = String(value); }
+  return span;
+}
+
+function renderNode(key, value, path, isLast) {
+  const node = document.createElement("div");
+  const line = document.createElement("span");
+  line.className = "summary";
+  const isContainer = value !== null && typeof value === "object";
+
+  const toggle = document.createElement("span");
+  toggle.className = "toggle";
+  if (isContainer) {
+    toggle.textContent = "▾";
+    toggle.onclick = () => {
+      node.classList.toggle("collapsed");
+      toggle.textContent = node.classList.contains("collapsed") ? "▸" : "▾";
+    };
+  }
+  line.append(toggle);
+
+  if (key !== undefined) {
+    const k = document.createElement("span");
+    k.className = "key";
+    k.textContent = typeof key === "number" ? key : JSON.stringify(key);
+    k.title = `Insert {{${path}}}`;
+    k.onclick = () => insertPlaceholder(path);
+    line.append(k, punct(": "));
+  }
+
+  if (!isContainer) {
+    line.append(renderValue(value));
+    if (!isLast) line.append(punct(","));
+    node.append(line);
+    return node;
+  }
+
+  const isArray = Array.isArray(value);
+  const entries = isArray ? value.map((v, i) => [i, v]) : Object.entries(value);
+  line.append(punct(isArray ? "[" : "{"));
+  if (entries.length === 0) {
+    line.append(punct((isArray ? "]" : "}") + (isLast ? "" : ",")));
+    toggle.textContent = "";
+    node.append(line);
+    return node;
+  }
+  const count = document.createElement("span");
+  count.className = "count";
+  count.textContent = ` ${entries.length} ${isArray ? (entries.length === 1 ? "item" : "items") : (entries.length === 1 ? "key" : "keys")}`;
+  line.append(count);
+
+  const children = document.createElement("div");
+  children.className = "children";
+  entries.forEach(([k, v], i) => children.append(renderNode(k, v, childPath(path, k), i === entries.length - 1)));
+
+  const close = document.createElement("div");
+  close.append(punct((isArray ? "]" : "}") + (isLast ? "" : ",")));
+  close.style.paddingLeft = "14px";
+  node.append(line, children, close);
+  return node;
+}
+
+function punct(text) {
+  const s = document.createElement("span");
+  s.className = "punct";
+  s.textContent = text;
+  return s;
+}
+
+function parseJson() {
+  const text = jsonInput.value.trim();
+  tree.replaceChildren();
+  status.classList.remove("error");
+  if (!text) { data = undefined; status.textContent = ""; return; }
+  try {
+    data = JSON.parse(text);
+    tree.append(renderNode(undefined, data, "", true));
+    status.textContent = "OK";
+  } catch (e) {
+    data = undefined;
+    status.classList.add("error");
+    status.textContent = e.message;
+  }
+}
+
+// ---------- Markdown ----------
+
+function insertPlaceholder(path) {
+  const token = `{{${path}}}`;
+  const { selectionStart: start, selectionEnd: end, value } = mdInput;
+  mdInput.value = value.slice(0, start) + token + value.slice(end);
+  mdInput.focus();
+  mdInput.selectionStart = mdInput.selectionEnd = start + token.length;
+  update();
+}
+
+// Private-use chars survive the Markdown pass untouched, so missing paths can be highlighted afterwards.
+const MISS_START = "\uE000", MISS_END = "\uE001";
+
+function substitute(text) {
+  return text.replace(/\{\{\s*([^}]+?)\s*\}\}/g, (match, path, offset) => {
+    const r = data === undefined ? { found: false } : resolvePath(data, path);
+    if (!r.found) return MISS_START + path + MISS_END;
+    if (r.value === null || typeof r.value !== "object") return String(r.value);
+    // A fenced block only works on its own line; mid-sentence objects become inline code.
+    const before = text.slice(text.lastIndexOf("\n", offset - 1) + 1, offset);
+    const after = text.slice(offset + match.length).split("\n", 1)[0];
+    if (!before.trim() && !after.trim()) return "```json\n" + JSON.stringify(r.value, null, 2) + "\n```";
+    return "`" + JSON.stringify(r.value) + "`";
+  });
+}
+
+function inline(text) {
+  const codes = [];
+  let s = escapeHtml(text).replace(/`([^`]+)`/g, (_, c) => `\u0000${codes.push(c) - 1}\u0000`);
+  s = s
+    .replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, '<img alt="$1" src="$2">')
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|\W)__(.+?)__(?!\w)/g, "$1<strong>$2</strong>")
+    .replace(/\*(.+?)\*/g, "<em>$1</em>")
+    .replace(/(^|\W)_(.+?)_(?!\w)/g, "$1<em>$2</em>")
+    .replace(/~~(.+?)~~/g, "<del>$1</del>");
+  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[i]}</code>`);
+}
+
+function renderMarkdown(src) {
+  const lines = src.replace(/\r\n?/g, "\n").split("\n");
+  const out = [];
+  let para = [];
+  const flush = () => { if (para.length) { out.push(`<p>${para.map(inline).join("<br>")}</p>`); para = []; } };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    let m;
+    if ((m = line.match(/^```(\w*)/))) {
+      flush();
+      const code = [];
+      while (++i < lines.length && !lines[i].startsWith("```")) code.push(lines[i]);
+      out.push(`<pre><code>${escapeHtml(code.join("\n"))}</code></pre>`);
+    } else if ((m = line.match(/^(#{1,6})\s+(.*)/))) {
+      flush();
+      out.push(`<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`);
+    } else if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
+      flush();
+      out.push("<hr>");
+    } else if (/^\s*([-*+]|\d+\.)\s+/.test(line)) {
+      flush();
+      const ordered = /^\s*\d+\./.test(line);
+      const items = [];
+      while (i < lines.length && /^\s*([-*+]|\d+\.)\s+/.test(lines[i])) {
+        items.push(`<li>${inline(lines[i].replace(/^\s*([-*+]|\d+\.)\s+/, ""))}</li>`);
+        i++;
+      }
+      i--;
+      out.push(ordered ? `<ol>${items.join("")}</ol>` : `<ul>${items.join("")}</ul>`);
+    } else if (/^>\s?/.test(line)) {
+      flush();
+      const quote = [];
+      while (i < lines.length && /^>\s?/.test(lines[i])) quote.push(lines[i++].replace(/^>\s?/, ""));
+      i--;
+      out.push(`<blockquote>${renderMarkdown(quote.join("\n"))}</blockquote>`);
+    } else if (!line.trim()) {
+      flush();
+    } else {
+      para.push(line);
+    }
+  }
+  flush();
+  return out.join("\n");
+}
+
+function renderResult() {
+  return renderMarkdown(substitute(mdInput.value))
+    .replace(new RegExp(`${MISS_START}(.*?)${MISS_END}`, "g"), (_, p) => `<span class="missing" title="Not found in JSON">{{${p}}}</span>`);
+}
+
+// ---------- wiring ----------
+
+function update() {
+  preview.innerHTML = renderResult();
+  localStorage.setItem("md", mdInput.value);
+}
+
+jsonInput.addEventListener("scroll", syncJsonScroll);
+jsonInput.addEventListener("input", () => { highlightJson(); parseJson(); update(); localStorage.setItem("json", jsonInput.value); });
+mdInput.addEventListener("input", update);
+
+function setJson(text) {
+  jsonInput.value = text;
+  jsonInput.dispatchEvent(new Event("input"));
+}
+$("format").onclick = () => { if (data !== undefined) setJson(JSON.stringify(data, null, 2)); };
+$("minify").onclick = () => { if (data !== undefined) setJson(JSON.stringify(data)); };
+$("clear-json").onclick = () => setJson("");
+$("expand").onclick = () => tree.querySelectorAll(".collapsed").forEach((n) => n.querySelector(".summary .toggle").click());
+$("collapse").onclick = () => tree.querySelectorAll(".children").forEach((c) => {
+  const n = c.parentElement;
+  if (!n.classList.contains("collapsed") && n.parentElement !== tree) n.querySelector(".summary .toggle").click();
+});
+// navigator.clipboard only exists in secure contexts (HTTPS, localhost), so plain-HTTP hosting needs the execCommand path.
+async function copyText(text) {
+  if (navigator.clipboard) return navigator.clipboard.writeText(text);
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.style.position = "fixed";
+  area.style.opacity = "0";
+  document.body.append(area);
+  area.select();
+  const ok = document.execCommand("copy");
+  area.remove();
+  if (!ok) throw new Error("copy failed");
+}
+
+function bindCopy(button, getText) {
+  const label = button.textContent;
+  button.onclick = async () => {
+    try {
+      await copyText(getText());
+      button.textContent = "Copied";
+    } catch {
+      button.textContent = "Copy failed";
+    }
+    setTimeout(() => (button.textContent = label), 1200);
+  };
+}
+bindCopy($("copy-md"), () => mdInput.value);
+// The result is copied as Markdown with values filled in, not as rendered HTML.
+bindCopy($("copy-result"), () => substitute(mdInput.value).replace(new RegExp(`${MISS_START}(.*?)${MISS_END}`, "g"), "{{$1}}"));
+
+jsonInput.value = localStorage.getItem("json") ?? "";
+mdInput.value = localStorage.getItem("md") ?? "";
+highlightJson();
+parseJson();
+update();
+</script>
+</body>
+</html>
